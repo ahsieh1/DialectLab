@@ -1,282 +1,258 @@
-import { Router, Request, Response, NextFunction } from 'express'
-import bcrypt from 'bcrypt'
-import jwt from 'jsonwebtoken'
-import { Kysely } from 'kysely'
-import { Database, db } from '../database'
-import {
-  createUser,
-  findUserById,
-  findUserByIdentifier,
-  normalizeIdentifier,
-  touchLastActiveAt,
-} from '../repositories/userRepository'
+import { Router, Request, Response, NextFunction } from 'express';
+import bcrypt from 'bcrypt';
+import jwt, { JwtPayload } from 'jsonwebtoken';
+import { db } from '../database';
 
-const USERNAME_PATTERN = /^[a-z0-9_.-]{3,30}$/
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const MIN_PASSWORD_LENGTH = 6
-const MAX_PASSWORD_LENGTH = 128
+const router = Router();
+const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret';
 
-interface AuthenticatedRequest extends Request {
-  user?: {
-    id: number
+interface AuthPayload extends JwtPayload {
+  id: number;
+  email: string;
+  username: string;
+}
+
+interface AuthRequest extends Request {
+  user?: AuthPayload;
+}
+
+// Middleware to verify JWT token
+const authenticateToken = (req: AuthRequest, res: Response, next: NextFunction) => {
+  const authHeader = req.headers['authorization'];
+  const token = authHeader && authHeader.split(' ')[1];
+
+  if (!token) {
+    res.status(401).json({ error: 'Access denied. No token provided.' });
+    return;
+  }
+
+  jwt.verify(token, JWT_SECRET, (err, decoded) => {
+    if (err || !decoded || typeof decoded === 'string') {
+      res.status(403).json({ error: 'Invalid or expired token.' });
+      return;
+    }
+
+    req.user = {
+      id: Number(decoded.id),
+      email: String(decoded.email || ''),
+      username: String(decoded.username || ''),
+    };
+    next();
+  });
+};
+
+// POST /api/users/signup
+router.post('/signup', async (req: Request, res: Response) => {
+  try {
+    const { username, email, password } = req.body;
+
+    if (!username || !email || !password) {
+      res.status(400).json({ error: 'Username, email, and password are required.' });
+      return;
+    }
+
+    const trimmedUsername = String(username).trim();
+    const normalizedEmail = String(email).trim().toLowerCase();
+
+    if (String(password).length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
+
+    // Check if email or username is already taken
+    const existingUser = await db
+      .selectFrom('users')
+      .select(['id', 'email', 'username'])
+      .where((eb) =>
+        eb.or([
+          eb('email', '=', normalizedEmail),
+          eb('username', '=', trimmedUsername),
+        ])
+      )
+      .executeTakeFirst();
+
+    if (existingUser) {
+      res.status(409).json({ error: 'A user with that email or username already exists.' });
+      return;
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const passHash = await bcrypt.hash(String(password), salt);
+
+    const newUser = await db
+      .insertInto('users')
+      .values({
+        username: trimmedUsername,
+        email: normalizedEmail,
+        pass_hash: passHash,
+      })
+      .returning(['id', 'username', 'email', 'created_at', 'last_active_at'])
+      .executeTakeFirstOrThrow();
+
+    const token = jwt.sign(
+      { id: newUser.id, email: newUser.email, username: newUser.username },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.status(201).json({
+      message: 'User created successfully',
+      token,
+      user: newUser,
+    });
+  } catch (error) {
+    const pgError = error as { code?: string };
+    if (pgError?.code === '23505') {
+      res.status(409).json({ error: 'A user with that email or username already exists.' });
+      return;
+    }
+    console.error('Signup error:', error);
+    res.status(500).json({ error: 'Server error during signup' });
   }
 }
 
-function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET?.trim()
-  if (!secret) {
-    throw new Error('JWT_SECRET environment variable is not configured')
+// POST /api/users/login
+router.post('/login', async (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+
+    const user = await db
+      .selectFrom('users')
+      .selectAll()
+      .where('email', '=', normalizedEmail)
+      .executeTakeFirst();
+
+    if (!user) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const validPassword = await bcrypt.compare(String(password), user.pass_hash);
+    if (!validPassword) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await db
+      .updateTable('users')
+      .set({ last_active_at: now })
+      .where('id', '=', user.id)
+      .execute();
+
+    const token = jwt.sign(
+      { id: user.id, email: user.email, username: user.username },
+      JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.status(200).json({
+      token,
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        created_at: user.created_at,
+        last_active_at: now,
+      },
+    });
+  } catch (error) {
+    console.error('Login error:', error);
+    res.status(500).json({ error: 'Server error during login' });
   }
   return secret
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isUniqueConstraintError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false
-  }
-  const pgError = error as { code?: unknown; cause?: unknown }
-  if (pgError.code === '23505') {
-    return true
-  }
-  if (pgError.cause && typeof pgError.cause === 'object') {
-    return (pgError.cause as { code?: unknown }).code === '23505'
-  }
-  return false
-}
-
-function extractBearerToken(authHeader: string | undefined): string | null {
-  if (typeof authHeader !== 'string') {
-    return null
-  }
-  const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim())
-  return match ? match[1] : null
-}
-
-/**
- * Middleware that requires a valid signed Bearer JWT and rejects unauthenticated requests.
- */
-export function authenticateToken(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-): void {
-  const token = extractBearerToken(req.headers.authorization)
-  if (!token) {
-    res.status(401).json({ error: 'Authentication required' })
-    return
-  }
-
-  let secret: string
+// GET /api/users/profile
+router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    secret = getJwtSecret()
+    if (!req.user?.id) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const userProfile = await db
+      .selectFrom('users')
+      .select(['id', 'username', 'email', 'created_at', 'last_active_at'])
+      .where('id', '=', req.user.id)
+      .executeTakeFirst();
+
+    if (!userProfile) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    res.status(200).json({ user: userProfile });
   } catch (error) {
-    console.error('JWT configuration error:', error)
-    res.status(500).json({ error: 'Authentication service unavailable' })
-    return
+    console.error('Profile fetch error:', error);
+    res.status(500).json({ error: 'Server error fetching profile' });
   }
 
-  jwt.verify(
-    token,
-    secret,
-    (
-      err: jwt.VerifyErrors | null,
-      decoded: string | jwt.JwtPayload | undefined
-    ) => {
-      if (
-        err ||
-        !decoded ||
-        typeof decoded === 'string' ||
-        typeof decoded.id !== 'number' ||
-        !Number.isInteger(decoded.id)
-      ) {
-        res.status(401).json({ error: 'Invalid or expired token' })
-        return
-      }
-
-      req.user = { id: decoded.id }
-      next()
+// PATCH /api/users/profile
+router.patch('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
-  )
-}
 
-/**
- * Build user authentication routes backed by Kysely.
- */
-export function createUserRouter(database: Kysely<Database> = db): Router {
-  const router = Router()
+    const { username, email } = req.body;
+    const updates: { username?: string; email?: string; last_active_at: string } = {
+      last_active_at: new Date().toISOString(),
+    };
 
-  // POST /api/users/signup
-  router.post('/signup', async (req: Request, res: Response) => {
-    try {
-      if (!isPlainObject(req.body)) {
-        res.status(400).json({ error: 'Invalid request payload' })
-        return
+    if (username !== undefined) {
+      const trimmedUsername = String(username).trim();
+      if (!trimmedUsername) {
+        res.status(400).json({ error: 'Username cannot be empty.' });
+        return;
       }
-
-      const rawUsername = req.body.username
-      const rawEmail = req.body.email
-      const rawPassword = req.body.password
-
-      if (
-        typeof rawUsername !== 'string' ||
-        typeof rawEmail !== 'string' ||
-        typeof rawPassword !== 'string'
-      ) {
-        res.status(400).json({ error: 'Username, email, and password are required' })
-        return
-      }
-
-      const username = normalizeIdentifier(rawUsername)
-      const email = normalizeIdentifier(rawEmail)
-
-      if (!USERNAME_PATTERN.test(username)) {
-        res.status(400).json({
-          error:
-            'Username must be 3–30 characters using letters, numbers, underscores, dots, or hyphens',
-        })
-        return
-      }
-
-      if (email.length > 255 || !EMAIL_PATTERN.test(email)) {
-        res.status(400).json({ error: 'Please enter a valid email address' })
-        return
-      }
-
-      if (
-        rawPassword.length < MIN_PASSWORD_LENGTH ||
-        rawPassword.length > MAX_PASSWORD_LENGTH
-      ) {
-        res.status(400).json({
-          error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters`,
-        })
-        return
-      }
-
-      const passHash = await bcrypt.hash(rawPassword, 10)
-      const newUser = await createUser(
-        {
-          username,
-          email,
-          pass_hash: passHash,
-        },
-        database
-      )
-
-      const token = jwt.sign({ id: newUser.id }, getJwtSecret(), {
-        expiresIn: '1h',
-      })
-
-      res.status(201).json({
-        message: 'User created successfully',
-        token,
-        user: newUser,
-      })
-    } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        res.status(409).json({ error: 'Username or email is already registered' })
-        return
-      }
-      console.error('Signup error:', error)
-      res.status(500).json({ error: 'Server error during signup' })
+      updates.username = trimmedUsername;
     }
-  })
 
-  // POST /api/users/login
-  router.post('/login', async (req: Request, res: Response) => {
-    try {
-      if (!isPlainObject(req.body)) {
-        res.status(400).json({ error: 'Invalid request payload' })
-        return
+    if (email !== undefined) {
+      const normalizedEmail = String(email).trim().toLowerCase();
+      if (!normalizedEmail) {
+        res.status(400).json({ error: 'Email cannot be empty.' });
+        return;
       }
-
-      const rawIdentifier =
-        req.body.identifier ??
-        req.body.login ??
-        req.body.email ??
-        req.body.username
-      const rawPassword = req.body.password
-
-      if (
-        typeof rawIdentifier !== 'string' ||
-        typeof rawPassword !== 'string'
-      ) {
-        res
-          .status(400)
-          .json({ error: 'Username or email and password are required' })
-        return
-      }
-
-      const identifier = normalizeIdentifier(rawIdentifier)
-      if (!identifier || !rawPassword) {
-        res
-          .status(400)
-          .json({ error: 'Username or email and password are required' })
-        return
-      }
-
-      const user = await findUserByIdentifier(identifier, database)
-      if (!user) {
-        res.status(401).json({ error: 'Invalid credentials' })
-        return
-      }
-
-      const validPassword = await bcrypt.compare(rawPassword, user.pass_hash)
-      if (!validPassword) {
-        res.status(401).json({ error: 'Invalid credentials' })
-        return
-      }
-
-      const secret = getJwtSecret()
-      await touchLastActiveAt(user.id, database)
-
-      const token = jwt.sign({ id: user.id }, secret, {
-        expiresIn: '1h',
-      })
-
-      res.status(200).json({
-        token,
-        user: {
-          id: user.id,
-          username: user.username,
-          email: user.email,
-        },
-      })
-    } catch (error) {
-      console.error('Login error:', error)
-      res.status(500).json({ error: 'Server error during login' })
+      updates.email = normalizedEmail;
     }
-  })
 
-  // GET /api/users/profile
-  router.get(
-    '/profile',
-    authenticateToken,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        if (!req.user) {
-          res.status(401).json({ error: 'Authentication required' })
-          return
-        }
-
-        const userProfile = await findUserById(req.user.id, database)
-        if (!userProfile) {
-          res.status(401).json({ error: 'Invalid or expired token' })
-          return
-        }
-
-        res.status(200).json({ user: userProfile })
-      } catch (error) {
-        console.error('Profile lookup error:', error)
-        res.status(500).json({ error: 'Server error fetching profile' })
-      }
+    if (!updates.username && !updates.email) {
+      res.status(400).json({ error: 'Provide username or email to update.' });
+      return;
     }
-  )
 
-  return router
-}
+    const updatedUser = await db
+      .updateTable('users')
+      .set(updates)
+      .where('id', '=', req.user.id)
+      .returning(['id', 'username', 'email', 'created_at', 'last_active_at'])
+      .executeTakeFirst();
 
-export default createUserRouter()
+    if (!updatedUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    res.status(200).json({ user: updatedUser });
+  } catch (error) {
+    const pgError = error as { code?: string };
+    if (pgError?.code === '23505') {
+      res.status(409).json({ error: 'That username or email is already in use.' });
+      return;
+    }
+    console.error('Profile update error:', error);
+    res.status(500).json({ error: 'Server error updating profile' });
+  }
+});
+
+export default router;
