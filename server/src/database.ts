@@ -40,21 +40,6 @@ export type User = Selectable<UserTable>
 export type NewUser = Insertable<UserTable>
 export type UserUpdate = Updateable<UserTable>
 
-export interface ChatroomTable {
-  id: Generated<number>
-  language_code: string
-  channel_id: string
-  created_at: ColumnType<Date, string | undefined, never>
-}
-
-export interface MessageTable {
-  id: Generated<number>
-  room_id: number
-  user_id: number
-  content: string
-  created_at: ColumnType<Date, string | undefined, never>
-}
-
 export interface LanguageTable {
   id: Generated<number>
   name: string
@@ -90,13 +75,15 @@ export interface CommunityMembershipsTable {
 }
 
 export interface DiscussionRoomsTable {
-  id: Generated<number>
-  community_id: number
-  name: string
-  topic_id: number | null
-  room_type: RoomType
-  required_proficiency: Proficiency | null
-}
+    id: Generated<number>
+    community_id: number
+    name: string
+    topic_id: number | null
+    room_type: RoomType
+    required_proficiency: Proficiency | null
+    icon: string | null
+    description: string | null
+  }
 
 export interface ChatMessagesTable {
   id: Generated<number>
@@ -126,8 +113,6 @@ export interface SessionParticipantsTable {
 
 export interface Database {
   users: UserTable // 001
-  chatrooms: ChatroomTable
-  messages: MessageTable
   languages: LanguageTable // 002
   topics: TopicsTable // 003
   user_languages: UserLanguagesTable // 004
