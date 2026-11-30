@@ -109,7 +109,7 @@ router.post('/signup', async (req: Request, res: Response) => {
     console.error('Signup error:', error);
     res.status(500).json({ error: 'Server error during signup' });
   }
-}
+});
 
 // POST /api/users/login
 router.post('/login', async (req: Request, res: Response) => {
@@ -167,8 +167,7 @@ router.post('/login', async (req: Request, res: Response) => {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Server error during login' });
   }
-  return secret
-}
+});
 
 // GET /api/users/profile
 router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {
@@ -194,6 +193,7 @@ router.get('/profile', authenticateToken, async (req: AuthRequest, res: Response
     console.error('Profile fetch error:', error);
     res.status(500).json({ error: 'Server error fetching profile' });
   }
+});
 
 // PATCH /api/users/profile
 router.patch('/profile', authenticateToken, async (req: AuthRequest, res: Response) => {

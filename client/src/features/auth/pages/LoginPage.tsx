@@ -6,6 +6,8 @@ import { StatsBar } from '../components/StatsBar'
 import { useAuth } from '../hooks/useAuth'
 import './LoginPage.css'
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 function readNoticeFromState(state: unknown): string {
   if (typeof state === 'object' && state !== null && 'message' in state) {
     const msg = (state as { message?: unknown }).message
@@ -28,18 +30,18 @@ export function LoginPage() {
     return <Navigate to="/languages" replace />
   }
 
-  async function handleLogin(identifier: string, password: string) {
-    const trimmedIdentifier = identifier.trim()
-    if (!trimmedIdentifier || !password) {
+  async function handleLogin(email: string, password: string) {
+    const normalizedEmail = email.trim().toLowerCase()
+    if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail) || !password) {
       clearAuth()
-      setError('Username or email and password are required')
+      setError('Email and password are required')
       return
     }
 
     setLoading(true)
     setError('')
     try {
-      await login(trimmedIdentifier, password)
+      await login(normalizedEmail, password)
       navigate('/languages', { replace: true })
     } catch (err) {
       clearAuth()

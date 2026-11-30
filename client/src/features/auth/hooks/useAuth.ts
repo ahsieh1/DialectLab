@@ -7,7 +7,7 @@ export type AuthContextValue = {
   user: AuthUser | null
   token: string | null
   status: AuthStatus
-  login: (identifier: string, password: string) => Promise<AuthSession>
+  login: (email: string, password: string) => Promise<AuthSession>
   logout: () => void
   clearAuth: () => void
 }

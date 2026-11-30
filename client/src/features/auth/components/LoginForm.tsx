@@ -3,20 +3,20 @@ import { Link } from 'react-router'
 import './LoginForm.css'
 
 export type Props = {
-  onSubmit: (identifier: string, password: string) => void
+  onSubmit: (email: string, password: string) => void
   loading?: boolean
   error?: string
   notice?: string
 }
 
 export function LoginForm({ onSubmit, loading, error, notice }: Props) {
-  const [identifier, setIdentifier] = useState('')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    onSubmit(identifier, password)
+    onSubmit(email, password)
   }
 
   return (
@@ -28,18 +28,18 @@ export function LoginForm({ onSubmit, loading, error, notice }: Props) {
       )}
       {error && <p className="login-form-error" role="alert">{error}</p>}
 
-      <label className="login-form-label" htmlFor="username">
-        Username or Email
+      <label className="login-form-label" htmlFor="email">
+        Email
       </label>
       <input
         className="login-form-input"
-        id="username"
-        type="text"
-        placeholder="your_username or you@example.com"
-        value={identifier}
-        onChange={(e) => setIdentifier(e.target.value)}
+        id="email"
+        type="email"
+        placeholder="you@example.com"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
         required
-        autoComplete="username"
+        autoComplete="email"
       />
 
       <label className="login-form-label" htmlFor="password">

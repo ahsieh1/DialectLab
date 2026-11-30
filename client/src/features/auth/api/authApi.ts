@@ -22,7 +22,7 @@ export type SignupPayload = {
 }
 
 export type LoginPayload = {
-  identifier: string
+  email: string
   password: string
 }
 
@@ -112,7 +112,7 @@ export async function loginUser(payload: LoginPayload): Promise<AuthSession> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: payload.identifier.trim().toLowerCase(),
+        email: payload.email.trim().toLowerCase(),
         password: payload.password,
       }),
     })
@@ -122,7 +122,10 @@ export async function loginUser(payload: LoginPayload): Promise<AuthSession> {
 
   const data = await parseJsonRecord(res)
   if (!res.ok) {
-    throw new AuthApiError(extractErrorMessage(data, 'Invalid credentials'), res.status)
+    throw new AuthApiError(
+      extractErrorMessage(data, 'Invalid email or password'),
+      res.status
+    )
   }
 
   const token =

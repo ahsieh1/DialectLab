@@ -100,7 +100,7 @@ export function AuthProvider({ children }: Props) {
   }, [initialToken])
 
   const login = useCallback(
-    async (identifier: string, password: string): Promise<AuthSession> => {
+    async (email: string, password: string): Promise<AuthSession> => {
       sessionVersionRef.current += 1
       const attemptVersion = sessionVersionRef.current
       removeStoredToken()
@@ -109,7 +109,7 @@ export function AuthProvider({ children }: Props) {
       setStatus('unauthenticated')
 
       try {
-        const session = await loginUser({ identifier, password })
+        const session = await loginUser({ email, password })
         if (sessionVersionRef.current !== attemptVersion) {
           throw new Error('Authentication was superseded')
         }

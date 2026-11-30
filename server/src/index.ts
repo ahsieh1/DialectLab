@@ -1,9 +1,20 @@
-import * as path from 'path'
+import express from 'express'
+import cors from 'cors'
 import dotenv from 'dotenv'
-import app from './app'
+import userRoutes from './routes/userRoutes'
 
-dotenv.config({ path: path.resolve(__dirname, '../.env') })
 dotenv.config()
+
+const app = express()
+app.use(cors())
+app.use(express.json())
+
+// Mount the user API routes
+app.use('/api/users', userRoutes)
+
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok' })
+})
 
 const port = Number(process.env.PORT) || 3000
 

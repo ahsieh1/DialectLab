@@ -15,21 +15,29 @@ afterEach(() => {
 
 describe('Client authApi fail-closed behavior', () => {
   it('rejects login on 401 Unauthorized without returning a session', async () => {
-    globalThis.fetch = async () =>
-      new Response(JSON.stringify({ error: 'Invalid credentials' }), {
+    let sentBody: unknown
+    globalThis.fetch = async (_url, init) => {
+      sentBody = init?.body ? JSON.parse(String(init.body)) : null
+      return new Response(JSON.stringify({ error: 'Invalid email or password.' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       })
+    }
 
     await assert.rejects(
-      () => loginUser({ identifier: 'unknown@example.com', password: 'bad' }),
+      () => loginUser({ email: '  UNKNOWN@Example.COM ', password: 'bad' }),
       (err: unknown) => {
         assert.ok(err instanceof AuthApiError)
         assert.equal(err.status, 401)
-        assert.equal(err.message, 'Invalid credentials')
+        assert.equal(err.message, 'Invalid email or password.')
         return true
       }
     )
+
+    assert.deepEqual(sentBody, {
+      email: 'unknown@example.com',
+      password: 'bad',
+    })
   })
 
   it('fails closed if login response omits token or user', async () => {
@@ -40,7 +48,7 @@ describe('Client authApi fail-closed behavior', () => {
       })
 
     await assert.rejects(
-      () => loginUser({ identifier: 'a@b.com', password: 'password123' }),
+      () => loginUser({ email: 'a@b.com', password: 'password123' }),
       (err: unknown) => err instanceof AuthApiError && err.status === 502
     )
   })
