@@ -4,7 +4,11 @@ import jwt, { JwtPayload } from 'jsonwebtoken';
 import { db } from '../database';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback_secret';
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET is missing.');
+}
 
 interface AuthPayload extends JwtPayload {
   id: number;
@@ -111,22 +115,32 @@ router.post('/signup', async (req: Request, res: Response) => {
   }
 });
 
+
 // POST /api/users/login
 router.post('/login', async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, username, password } = req.body;
 
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
+    const identifier = String(email ?? username ?? '').trim();
+
+    if (!identifier || !password) {
+      res.status(400).json({
+        error: 'Username/email and password are required.',
+      });
       return;
     }
 
-    const normalizedEmail = String(email).trim().toLowerCase();
+    const normalizedEmail = identifier.toLowerCase();
 
     const user = await db
       .selectFrom('users')
       .selectAll()
-      .where('email', '=', normalizedEmail)
+      .where((eb) =>
+        eb.or([
+          eb('email', '=', normalizedEmail),
+          eb('username', '=', identifier),
+        ])
+      )
       .executeTakeFirst();
 
     if (!user) {
@@ -134,13 +148,18 @@ router.post('/login', async (req: Request, res: Response) => {
       return;
     }
 
-    const validPassword = await bcrypt.compare(String(password), user.pass_hash);
+    const validPassword = await bcrypt.compare(
+      String(password),
+      user.pass_hash
+    );
+
     if (!validPassword) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
 
     const now = new Date().toISOString();
+
     await db
       .updateTable('users')
       .set({ last_active_at: now })
