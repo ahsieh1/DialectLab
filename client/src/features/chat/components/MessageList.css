@@ -8,9 +8,38 @@
   background: var(--bg-warm);
 }
 
-.message-list-loading {
+.message-list-loading,
+.message-list-error {
   text-align: center;
   color: var(--text);
-  padding: 48px;
+  padding: 48px 24px;
   margin: 0;
+}
+
+.message-list-error {
+  color: #dc2626;
+}
+
+.message-list-empty {
+  margin: auto;
+  max-width: 420px;
+  padding: 32px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.message-list-empty-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-h);
+}
+
+.message-list-empty-subtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+  line-height: 1.45;
 }

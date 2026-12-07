@@ -1,110 +1,322 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
+import { useAuth } from '../../auth/hooks/useAuth'
+import {
+  type ChatRole,
+  type Message,
+  DEFAULT_CHANNELS,
+  INITIAL_CHAT_STATE,
+  buildChannelKey,
+  chatReducer,
+  deduplicateMessages,
+  fetchChannelMessages,
+  getBrowserStorage,
+  normalizeChannelId,
+  normalizeLanguageCode,
+  postChannelMessage,
+  withMessageOwnership,
+  writeStoredChannelMessages,
+} from '../state/chatStore'
 
-export type Message = {
-  id: string
-  username: string
-  role: 'helper' | 'learner'
-  text: string
-  timestamp: string
-  isOwn?: boolean
+export type { Channel, ChatRole, Message } from '../state/chatStore'
+
+export type UseChatOptions = {
+  role?: ChatRole
+  enabled?: boolean
 }
 
-export type Channel = {
-  id: string
-  name: string
-  icon: string
-  description?: string
+const EMPTY_MESSAGES: Message[] = []
+
+function createMessageId(): string {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-const MOCK_CHANNELS: Channel[] = [
-  { id: 'general', name: 'general', icon: '💬', description: 'General discussion for all topics' },
-  { id: 'introductions', name: 'introductions', icon: '👋', description: 'Introduce yourself to the community' },
-  { id: 'grammar-help', name: 'grammar-help', icon: '📘', description: 'Grammar questions and explanations' },
-  { id: 'vocabulary', name: 'vocabulary', icon: '📝', description: 'Word of the day, vocab tips and tricks' },
-  { id: 'culture', name: 'culture', icon: '🎭', description: 'Cultural insights and traditions' },
-  { id: 'pronunciation', name: 'pronunciation', icon: '🎙️', description: 'Pronunciation practice and tips' },
-  { id: 'resources', name: 'resources', icon: '📚', description: 'Useful learning resources and tools' },
-]
+async function submitAndReconcileMessage(options: {
+  languageCode: string
+  channelId: string
+  optimistic: Message
+  token?: string | null
+  isStillActive: () => boolean
+  onReconcile: (optimisticId: string, posted: Message) => void
+}): Promise<void> {
+  const { languageCode, channelId, optimistic, token, isStillActive, onReconcile } = options
+  const posted = await postChannelMessage({
+    languageCode,
+    channelId,
+    text: optimistic.text,
+    role: optimistic.role,
+    token,
+  })
+  if (!posted || !isStillActive()) {
+    return
+  }
+  onReconcile(optimistic.id, posted)
+}
 
-const MOCK_MESSAGES: Message[] = [
-  {
-    id: '1',
-    username: 'tomoko_helper',
-    role: 'helper',
-    text: '📖 Word of the Day: 木漏れ日 (komorebi) — the interplay of light and leaves when sunlight filters through trees. Japanese has so many beautiful words!',
-    timestamp: '8:00 AM',
-  },
-  {
-    id: '2',
-    username: 'alex_learns',
-    role: 'learner',
-    text: 'Wow I love this word. English really does not have an equivalent for it',
-    timestamp: '8:14 AM',
-  },
-  {
-    id: '3',
-    username: 'hana_jp',
-    role: 'learner',
-    text: 'These untranslatable words are my favorite part of learning Japanese 🌿',
-    timestamp: '8:22 AM',
-  },
-  {
-    id: '4',
-    username: 'you',
-    role: 'learner',
-    text: 'Can you use this in a sentence? Like would you say 木漏れ日が美しい？',
-    timestamp: '8:30 AM',
-    isOwn: true,
-  },
-  {
-    id: '5',
-    username: 'tomoko_helper',
-    role: 'helper',
-    text: 'Perfect sentence! 木漏れ日が美しい = "The komorebi is beautiful." You could also say 木漏れ日の中を歩く — "to walk through the komorebi" 🌳',
-    timestamp: '8:33 AM',
-  },
-]
+export function useChat(
+  languageCode: string,
+  channelId: string,
+  options?: UseChatOptions
+) {
+  const { user, token } = useAuth()
+  const activeRole: ChatRole = options?.role ?? 'learner'
+  const enabled = options?.enabled ?? true
 
-export function useChat(languageCode: string, channelId: string) {
-  const [messages, setMessages] = useState<Message[]>([])
-  const [channels] = useState<Channel[]>(MOCK_CHANNELS)
-  const [loading, setLoading] = useState(true)
-  const [error, _setError] = useState('')
-  const [onlineCount] = useState(512)
+  const normalizedLang = normalizeLanguageCode(languageCode)
+  const normalizedChannel = normalizeChannelId(channelId)
+  const channelKey = buildChannelKey(normalizedLang, normalizedChannel)
+
+  const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT_STATE)
+  const channels = DEFAULT_CHANNELS
+  const onlineCount = 512
+
+  // Synchronous render-time isolation: never expose messages from a previous channel
+  // during the render frame before the lifecycle effect resets state.
+  const isChannelSynced = state.activeChannelKey === channelKey
+  const rawMessages = isChannelSynced
+    ? (state.messagesByChannel[channelKey] ?? EMPTY_MESSAGES)
+    : EMPTY_MESSAGES
+
+  const activeMessagesRef = useRef<Message[]>(EMPTY_MESSAGES)
+  useEffect(() => {
+    activeMessagesRef.current = rawMessages
+  }, [rawMessages])
+
+  const requestEpochRef = useRef(0)
+  const apiSupportedRef = useRef(false)
+  const pendingOptimisticRef = useRef<Message[]>([])
+  const isLoadingRef = useRef(Boolean(enabled))
 
   useEffect(() => {
-    let cancelled = false
-    async function fetchMessages() {
-      setLoading(true)
-      try {
-        const res = await fetch(`/api/chat/${languageCode}/${channelId}/messages`)
-        if (res.ok) {
-          const json = await res.json() as Message[]
-          if (!cancelled) setMessages(json)
-        } else {
-          if (!cancelled) setMessages(MOCK_MESSAGES)
-        }
-      } catch {
-        if (!cancelled) setMessages(MOCK_MESSAGES)
-      } finally {
-        if (!cancelled) setLoading(false)
+    requestEpochRef.current += 1
+    const epoch = requestEpochRef.current
+    const targetKey = channelKey
+    const targetLang = normalizedLang
+    const targetChannel = normalizedChannel
+
+    apiSupportedRef.current = false
+    pendingOptimisticRef.current = []
+    activeMessagesRef.current = EMPTY_MESSAGES
+    isLoadingRef.current = Boolean(enabled)
+    dispatch({ type: 'RESET_STATE' })
+
+    if (!enabled) {
+      return () => {
+        requestEpochRef.current += 1
+        pendingOptimisticRef.current = []
+        activeMessagesRef.current = EMPTY_MESSAGES
+        apiSupportedRef.current = false
+        isLoadingRef.current = false
+        dispatch({ type: 'RESET_STATE' })
       }
     }
-    fetchMessages()
-    return () => { cancelled = true }
-  }, [languageCode, channelId])
 
-  function sendMessage(text: string) {
-    const newMsg: Message = {
-      id: String(Date.now()),
-      username: 'you',
-      role: 'learner',
-      text,
-      timestamp: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-      isOwn: true,
+    const controller = new AbortController()
+    let isCurrent = true
+
+    dispatch({ type: 'LOAD_START', channelKey: targetKey })
+
+    async function loadMessages() {
+      try {
+        const result = await fetchChannelMessages({
+          languageCode: targetLang,
+          channelId: targetChannel,
+          token,
+          signal: controller.signal,
+        })
+
+        if (
+          !isCurrent ||
+          controller.signal.aborted ||
+          requestEpochRef.current !== epoch
+        ) {
+          return
+        }
+
+        if (result.source === 'api' || result.source === 'local') {
+          apiSupportedRef.current = result.source === 'api'
+          const pending = pendingOptimisticRef.current
+          const mergedMessages = deduplicateMessages([...result.messages, ...pending])
+          pendingOptimisticRef.current = []
+          isLoadingRef.current = false
+
+          if (result.source === 'local' && pending.length > 0) {
+            writeStoredChannelMessages(getBrowserStorage(), targetKey, mergedMessages)
+          }
+
+          dispatch({
+            type: 'LOAD_SUCCESS',
+            channelKey: targetKey,
+            messages: mergedMessages,
+          })
+
+          if (result.source === 'api' && pending.length > 0) {
+            for (const optimistic of pending) {
+              void submitAndReconcileMessage({
+                languageCode: targetLang,
+                channelId: targetChannel,
+                optimistic,
+                token,
+                isStillActive: () =>
+                  isCurrent &&
+                  !controller.signal.aborted &&
+                  requestEpochRef.current === epoch,
+                onReconcile: (optimisticId, posted) => {
+                  dispatch({
+                    type: 'RECONCILE_MESSAGE',
+                    channelKey: targetKey,
+                    optimisticId,
+                    message: posted,
+                  })
+                },
+              })
+            }
+          }
+          return
+        }
+
+        pendingOptimisticRef.current = []
+        isLoadingRef.current = false
+        dispatch({
+          type: 'LOAD_ERROR',
+          channelKey: targetKey,
+          error: result.error,
+        })
+      } catch (err) {
+        if (
+          !isCurrent ||
+          controller.signal.aborted ||
+          requestEpochRef.current !== epoch
+        ) {
+          return
+        }
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return
+        }
+        pendingOptimisticRef.current = []
+        isLoadingRef.current = false
+        dispatch({
+          type: 'LOAD_ERROR',
+          channelKey: targetKey,
+          error: 'Unable to load channel messages.',
+        })
+      }
     }
-    setMessages((prev) => [...prev, newMsg])
-  }
 
-  return { messages, channels, loading, error, onlineCount, sendMessage }
+    void loadMessages()
+
+    return () => {
+      isCurrent = false
+      requestEpochRef.current += 1
+      controller.abort()
+      pendingOptimisticRef.current = []
+      activeMessagesRef.current = EMPTY_MESSAGES
+      apiSupportedRef.current = false
+      isLoadingRef.current = false
+      dispatch({ type: 'RESET_STATE' })
+    }
+  }, [channelKey, enabled, normalizedChannel, normalizedLang, token])
+
+  const isLoadingChannel = !enabled
+    ? false
+    : isChannelSynced
+      ? (state.loadingByChannel[channelKey] ?? true)
+      : true
+
+  useEffect(() => {
+    isLoadingRef.current = isLoadingChannel
+  }, [isLoadingChannel])
+
+  const sendMessage = useCallback(
+    (text: string) => {
+      if (!enabled) {
+        return
+      }
+      const trimmed = text.trim()
+      if (!trimmed) {
+        return
+      }
+
+      const targetKey = channelKey
+      const targetLang = normalizedLang
+      const targetChannel = normalizedChannel
+      const sendEpoch = requestEpochRef.current
+      const username = user?.username?.trim() || 'you'
+
+      const newMsg: Message = {
+        id: createMessageId(),
+        username,
+        role: activeRole,
+        text: trimmed,
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+        isOwn: true,
+      }
+
+      if (isLoadingRef.current) {
+        pendingOptimisticRef.current = deduplicateMessages([
+          ...pendingOptimisticRef.current,
+          newMsg,
+        ])
+      }
+
+      const nextMessages = deduplicateMessages([...activeMessagesRef.current, newMsg])
+      activeMessagesRef.current = nextMessages
+
+      dispatch({
+        type: 'APPEND_MESSAGE',
+        channelKey: targetKey,
+        message: newMsg,
+      })
+
+      if (apiSupportedRef.current) {
+        void submitAndReconcileMessage({
+          languageCode: targetLang,
+          channelId: targetChannel,
+          optimistic: newMsg,
+          token,
+          isStillActive: () => requestEpochRef.current === sendEpoch,
+          onReconcile: (optimisticId, posted) => {
+            if (pendingOptimisticRef.current.some((msg) => msg.id === optimisticId)) {
+              pendingOptimisticRef.current = deduplicateMessages(
+                pendingOptimisticRef.current.map((msg) =>
+                  msg.id === optimisticId ? posted : msg
+                )
+              )
+            }
+            dispatch({
+              type: 'RECONCILE_MESSAGE',
+              channelKey: targetKey,
+              optimisticId,
+              message: posted,
+            })
+          },
+        })
+      } else if (!isLoadingRef.current) {
+        writeStoredChannelMessages(getBrowserStorage(), targetKey, nextMessages)
+      }
+    },
+    [activeRole, channelKey, enabled, normalizedChannel, normalizedLang, token, user?.username]
+  )
+
+  const messages = useMemo(
+    () => withMessageOwnership(rawMessages, user?.username),
+    [rawMessages, user?.username]
+  )
+
+  const loading = isLoadingChannel
+  const error = isChannelSynced ? (state.errorByChannel[channelKey] ?? '') : ''
+
+  return {
+    messages,
+    channels,
+    loading,
+    error,
+    onlineCount,
+    sendMessage,
+  }
 }

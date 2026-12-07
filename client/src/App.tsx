@@ -28,6 +28,14 @@ function App() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/chat/:languageCode/:channelId"
+          element={
+            <ProtectedRoute>
+              <ChatPage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     </AuthProvider>
