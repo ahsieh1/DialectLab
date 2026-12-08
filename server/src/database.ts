@@ -14,9 +14,12 @@ import * as dotenv from 'dotenv'
 dotenv.config({ path: path.resolve(__dirname, '../.env') })
 dotenv.config()
 
+const isProduction = process.env.NODE_ENV === 'production'
+
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: 10,
+  ssl: isProduction ? { rejectUnauthorized: false } : undefined,
 })
 
 const dialect = new PostgresDialect({
