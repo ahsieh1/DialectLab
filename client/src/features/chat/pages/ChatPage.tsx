@@ -4,6 +4,7 @@ import { ChatHeader } from '../components/ChatHeader'
 import { MessageList } from '../components/MessageList'
 import { MessageInput } from '../components/MessageInput'
 import { useChat } from '../hooks/useChat'
+import { useAuth } from '../../auth/hooks/useAuth'
 import {
   type Channel,
   type ChatRole,
@@ -49,6 +50,12 @@ function ChatRoom({
   locationState,
 }: ChatRoomProps) {
   const navigate = useNavigate()
+  const { logout } = useAuth()
+
+  function handleLogout() {
+    logout()
+    navigate('/login', { replace: true })
+  }
   const { messages, channels, loading, error, onlineCount, sendMessage } = useChat(
     languageCode,
     channel.id,
@@ -81,6 +88,15 @@ function ChatRoom({
         onlineCount={onlineCount}
       />
       <section className="chat-page-main">
+        <div className="chat-page-actions">
+          <button
+            type="button"
+            className="logout-button"
+            onClick={handleLogout}
+          >
+            Log Out
+          </button>
+        </div>
         <ChatHeader
           channelName={currentChannel.name}
           channelDescription={currentChannel.description ?? ''}

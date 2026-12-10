@@ -2,6 +2,8 @@ import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcrypt';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import { db } from '../database';
+import { randomBytes, createHash } from 'crypto';
+import { sendPasswordResetEmail } from '../utils/email';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -142,6 +144,8 @@ router.post('/login', async (req: Request, res: Response) => {
         ])
       )
       .executeTakeFirst();
+      console.log('Forgot password request received');
+      console.log('Matching account found:', Boolean(user));
 
     if (!user) {
       res.status(401).json({ error: 'Invalid email or password.' });
@@ -271,6 +275,142 @@ router.patch('/profile', authenticateToken, async (req: AuthRequest, res: Respon
     }
     console.error('Profile update error:', error);
     res.status(500).json({ error: 'Server error updating profile' });
+  }
+});
+
+// Password reset
+router.post('/forgot-password', async (req: Request, res: Response) => {
+  const email = String(req.body?.email ?? '').trim().toLowerCase();
+
+  if (!email) {
+    res.status(400).json({ error: 'Email is required.' });
+    return;
+  }
+
+  const response = {
+    message: 'If an account matches that email, a password reset link has been sent.',
+  };
+
+  try {
+    const user = await db
+      .selectFrom('users')
+      .select(['id', 'email'])
+      .where('email', '=', email)
+      .executeTakeFirst();
+
+    // Always return the same response whether the account exists or not.
+    if (!user) {
+      res.status(200).json(response);
+      return;
+    }
+
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = createHash('sha256')
+      .update(rawToken)
+      .digest('hex');
+
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    await db
+      .deleteFrom('password_reset_tokens')
+      .where('user_id', '=', user.id)
+      .execute();
+
+    await db
+      .insertInto('password_reset_tokens')
+      .values({
+        user_id: user.id,
+        token_hash: tokenHash,
+        expires_at: expiresAt,
+      })
+      .execute();
+
+    const frontendUrl =
+      process.env.FRONTEND_URL || 'http://localhost:5173';
+
+    const resetUrl =
+      `${frontendUrl.replace(/\/$/, '')}/reset-password?token=${rawToken}`;
+
+    try {
+      await sendPasswordResetEmail(user.email, resetUrl);
+      console.log('Password reset email sent successfully');
+    } catch (emailError) {
+      console.error('Password reset email failed:', emailError);
+
+      await db
+        .deleteFrom('password_reset_tokens')
+        .where('token_hash', '=', tokenHash)
+        .execute();
+    }
+
+    res.status(200).json(response);
+  } catch (error) {
+    console.error('Forgot password error:', error);
+    res.status(500).json({ error: 'Unable to process request.' });
+  }
+});
+
+// Reset password using a valid reset token
+router.post('/reset-password', async (req: Request, res: Response) => {
+  const token = String(req.body?.token ?? '');
+  const password = String(req.body?.password ?? '');
+
+  if (!token || password.length < 6) {
+    res.status(400).json({
+      error: 'A valid token and password of at least 6 characters are required.',
+    });
+    return;
+  }
+
+  try {
+    const tokenHash = createHash('sha256')
+      .update(token)
+      .digest('hex');
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const resetSuccessful = await db.transaction().execute(async (trx) => {
+      // Delete the token inside the transaction.
+      // This also prevents the same token from being reused.
+      const tokenRecord = await trx
+        .deleteFrom('password_reset_tokens')
+        .where('token_hash', '=', tokenHash)
+        .where('expires_at', '>', new Date())
+        .returning(['user_id'])
+        .executeTakeFirst();
+
+      if (!tokenRecord) {
+        return false;
+      }
+
+      await trx
+        .updateTable('users')
+        .set({ pass_hash: passwordHash })
+        .where('id', '=', tokenRecord.user_id)
+        .execute();
+
+      // Invalidate any other outstanding reset tokens for this user.
+      await trx
+        .deleteFrom('password_reset_tokens')
+        .where('user_id', '=', tokenRecord.user_id)
+        .execute();
+
+      return true;
+    });
+
+    if (!resetSuccessful) {
+      res.status(400).json({
+        error: 'Invalid or expired password reset link.',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      message: 'Your password has been reset successfully.',
+    });
+  } catch (error) {
+    console.error('Reset password error:', error);
+    res.status(500).json({ error: 'Unable to reset password.' });
   }
 });
 

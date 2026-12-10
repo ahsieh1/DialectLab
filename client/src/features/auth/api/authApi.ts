@@ -170,3 +170,59 @@ export async function fetchCurrentUser(token: string): Promise<AuthUser> {
 
   return data.user
 }
+export async function requestPasswordReset(email: string): Promise<string> {
+  let res: Response
+
+  try {
+    res = await fetch('/api/users/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim().toLowerCase() }),
+    })
+  } catch {
+    throw new AuthApiError('Unable to connect to server', 0)
+  }
+
+  const data = await parseJsonRecord(res)
+
+  if (!res.ok) {
+    throw new AuthApiError(
+      extractErrorMessage(data, 'Unable to request password reset'),
+      res.status
+    )
+  }
+
+  return typeof data?.message === 'string'
+    ? data.message
+    : 'If an account matches that email, a password reset link has been sent.'
+}
+
+export async function resetPassword(
+  token: string,
+  password: string
+): Promise<string> {
+  let res: Response
+
+  try {
+    res = await fetch('/api/users/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, password }),
+    })
+  } catch {
+    throw new AuthApiError('Unable to connect to server', 0)
+  }
+
+  const data = await parseJsonRecord(res)
+
+  if (!res.ok) {
+    throw new AuthApiError(
+      extractErrorMessage(data, 'Unable to reset password'),
+      res.status
+    )
+  }
+
+  return typeof data?.message === 'string'
+    ? data.message
+    : 'Your password has been reset successfully.'
+}

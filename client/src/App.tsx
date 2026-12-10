@@ -5,6 +5,8 @@ import { LoginPage } from './features/auth/pages/LoginPage'
 import { SignupPage } from './features/auth/pages/SignupPage'
 import { LanguageSelectPage } from './features/language-select/pages/LanguageSelectPage'
 import { ChatPage } from './features/chat/pages/ChatPage'
+import { ForgotPasswordPage } from './features/auth/pages/ForgotPasswordPage'
+import { ResetPasswordPage } from './features/auth/pages/ResetPasswordPage'
 
 function App() {
   return (
@@ -35,6 +37,14 @@ function App() {
               <ChatPage />
             </ProtectedRoute>
           }
+        />
+        <Route
+          path="/forgot-password"
+          element={<ForgotPasswordPage />}
+        />
+        <Route
+          path="/reset-password"
+          element={<ResetPasswordPage />}
         />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>

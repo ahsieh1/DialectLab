@@ -114,6 +114,14 @@ export interface SessionParticipantsTable {
   left_at: ColumnType<Date | null, string | null | undefined, string | null>
 }
 
+export interface PasswordResetTokensTable {
+  id: Generated<number>
+  user_id: number
+  token_hash: string
+  expires_at: ColumnType<Date, string | Date, string | Date>
+  created_at: ColumnType<Date, string | undefined, never>
+}
+
 export interface Database {
   users: UserTable // 001
   languages: LanguageTable // 002
@@ -125,6 +133,7 @@ export interface Database {
   chat_messages: ChatMessagesTable // 008
   practice_sessions: PracticeSessionsTable // 009
   session_participants: SessionParticipantsTable // 010
+  password_reset_tokens: PasswordResetTokensTable // 011
 }
 
 export const db = new Kysely<Database>({
